@@ -792,6 +792,62 @@ describe("recall relevance and safe dedupe", () => {
 });
 
 describe("discoverDocs", () => {
+  it("recalls and expands docs from an independent repo and a selected Git worktree", () => {
+    fs.rmSync(path.join(root, ".git"), { recursive: true });
+    write(".mini-trellis-docs.json", '["experiments/reports"]');
+    write("AGENTS.md", "[Ignored report](experiments/reports/ignored.md)");
+    write("experiments/.gitignore", "reports/ignored.md\nreports/artifacts/\n");
+    write("experiments/reports/bench/round/report.md", "# Report\nPP_WORKSPACE completion evidence");
+    write("experiments/reports/ignored.md", "# Ignored\nPP_WORKSPACE");
+    write("experiments/reports/artifacts/raw.md", "# Raw\nPP_WORKSPACE");
+    write("experiments/reports/nested/private.md", "# Other repo\nPP_WORKSPACE");
+    for (const repo of ["experiments", "experiments/reports/nested"]) {
+      execFileSync("git", ["init", "-q"], { cwd: path.join(root, repo) });
+    }
+    const repo = path.join(root, "experiments");
+    execFileSync("git", [
+      "-c", "user.name=Test", "-c", "user.email=test@example.com",
+      "-c", "commit.gpgsign=false", "commit", "-qm", "baseline", "--allow-empty",
+    ], { cwd: repo });
+    execFileSync("git", ["worktree", "add", "-qb", "candidate", path.join(root, "candidate")], {
+      cwd: repo,
+    });
+    write("candidate/.gitignore", "design/ignored.md\n");
+    write("candidate/design/implementation.md", "# Design\nPP_WORKSPACE checkout contract");
+    write("candidate/design/ignored.md", "# Ignored design\nPP_WORKSPACE");
+    write("other/design.md", "# Unselected design\nPP_WORKSPACE");
+    fs.symlinkSync(path.join(root, "other"), path.join(root, "candidate/design/alias"), "dir");
+
+    const query = "PP_WORKSPACE";
+    const options = { cwd: root, docDirs: ["candidate/design"] };
+    expect(recallMem({ cwd: root, query }).hits.map(hit => hit.path)).toEqual([
+      "experiments/reports/bench/round/report.md",
+    ]);
+    const recalled = recallMem({ ...options, query });
+    expect(recalled.warnings).toEqual([]);
+    expect(recalled.hits.map(hit => hit.path).sort()).toEqual([
+      "candidate/design/implementation.md", "experiments/reports/bench/round/report.md",
+    ]);
+    const refs = recalled.hits.map(hit => hit.ref);
+    expect(readMemRefs({ ...options, refs }).reads.map(hit => hit.text).join("\n"))
+      .toContain("checkout contract");
+    expect(readMemRefs({ ...options, refs }).reads.map(hit => hit.text).join("\n"))
+      .toContain("completion evidence");
+    expect(readMemRefs({ cwd: root, refs }).warnings.map(warning => warning.code))
+      .toContain("ref-outside-project");
+  });
+
+  it("reports malformed config and rejects an extra directory outside the project", () => {
+    write(".mini-trellis-docs.json", '{"directories":["docs"]}');
+    write("docs/rule.md", "# Rule\nPP_WORKSPACE");
+    const result = recallMem({ cwd: root, query: "PP_WORKSPACE", docDirs: ["..", "missing"] });
+    expect(result.hits.map(hit => hit.path)).toEqual(["docs/rule.md"]);
+    expect(result.incomplete).toBe(true);
+    expect(result.warnings.map(warning => warning.code)).toEqual([
+      "doc-directories-config", "doc-directory-unavailable", "doc-directory-unavailable",
+    ]);
+  });
+
   it("keeps later notes discoverable after attachment-only directories, including beyond the depth cap", () => {
     const attachments = path.join(root, ".trellis/research/attachments");
     fs.mkdirSync(attachments, { recursive: true });

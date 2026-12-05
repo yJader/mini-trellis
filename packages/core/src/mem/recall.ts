@@ -459,7 +459,7 @@ export function recallMem(options: RecallMemOptions): RecallResult {
   const cwd = options.cwd ?? process.cwd();
   const discovery: DocDiscovery = source === "history"
     ? { ...resolveProjectRoot(cwd), docs: [], warnings: [] }
-    : discoverDocs(cwd);
+    : discoverDocs(cwd, options.docDirs);
   warnings.push(...discovery.warnings);
   const candidates: Candidate[] = [];
   const add = (
@@ -870,7 +870,7 @@ export function readMemRefs(options: ReadMemRefsOptions): RecallReadResult {
         return readSession(ref, evidence, historyRoot, cap, warnings);
       }
       if (!discovery) {
-        discovery = discoverDocs(cwd);
+        discovery = discoverDocs(cwd, options.docDirs);
         warnings.push(...discovery.warnings);
       }
       return readDoc(ref, evidence, discovery, cap, warnings);

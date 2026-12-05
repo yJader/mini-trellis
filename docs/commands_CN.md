@@ -38,6 +38,7 @@ init 的 `-y` 接受默认选项，`-s` 跳过已有文件，`-f` 覆盖已有�
 | 参数 | 适用命令 | 含义与默认值 |
 | --- | --- | --- |
 | `--cwd <path>` | recall、read、list、search、context、extract | 选择项目，默认当前工作目录 |
+| `--docs-dir <path>` | recall、read | 添加项目根目录下的 Markdown 目录。可以重复传入。 |
 | `--source docs\|history\|all` | recall | 项目文档（默认）、已支持的本地对话、两者同查 |
 | `--platform <name>` | recall、会话命令 | `claude`、`codex`、`opencode`、`pi`、`droid`、`antigravity` 或 `all`，默认 all |
 | `--global` | list、search、context、extract | 包含所有项目；recall 不接受该参数 |
@@ -59,6 +60,23 @@ mini-trellis mem list --platform codex --json --limit 10
 mini-trellis mem context <完整会话-id> --platform codex --grep "重试" --turns 3
 mini-trellis mem search "回调" --cwd /path/to/project
 ```
+
+### 检索多个 checkout 的文档
+
+从工作区根目录运行，为当前任务指定报告和设计文档目录。
+
+```bash
+mini-trellis mem recall "pipeline parallel" \
+  --docs-dir my_work/reports --docs-dir worktrees/candidate/docs/design
+mini-trellis mem read "<ref>" \
+  --docs-dir my_work/reports --docs-dir worktrees/candidate/docs/design
+```
+
+每次会话都需要检索的目录可以写到工作区根目录的 `.mini-trellis-docs.json`，
+例如 `["my_work/reports"]`。命令行参数可以添加本次检索的目录。相对路径从项目根目录解析。
+额外目录会递归扫描 Markdown，沿用所属 checkout 的 Git 忽略规则和检索上限。
+嵌套 checkout 的文档目录需要显式指定。引用使用相对于工作区的路径，
+`mem read` 会按同样的文档范围校验引用。
 
 <a id="skills"></a>
 ## Agent 技能

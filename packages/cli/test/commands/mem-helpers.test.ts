@@ -53,6 +53,12 @@ describe("parseArgv", () => {
     const r = parseArgv(["list", "--json"]);
     expect(r.flags.json).toBe(true);
   });
+
+  it("collects repeated document directory options", () => {
+    const r = parseArgv(["recall", "PP", "--docs-dir", "reports", "--docs-dir", "wt/design"]);
+    expect(r.docDirs).toEqual(["reports", "wt/design"]);
+    expect(r.positional).toEqual(["PP"]);
+  });
 });
 
 // =============================================================================

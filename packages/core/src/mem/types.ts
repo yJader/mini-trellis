@@ -303,6 +303,8 @@ export interface RecallMemOptions {
   source?: RecallScope;
   /** Project directory. Defaults to the working directory. */
   cwd?: string;
+  /** Additional document directories under the project root (relative or absolute). */
+  docDirs?: readonly string[];
   /** Max hits to return (default 3). */
   limit?: number;
   /** Total compact-JSON evidence-record character budget across all hits (default 3000). */
@@ -337,6 +339,8 @@ export interface RecallReadResult {
 export interface ReadMemRefsOptions {
   refs: readonly string[];
   cwd?: string;
+  /** Use the same additional document directories as recall. */
+  docDirs?: readonly string[];
   /** Total compact-JSON evidence-record budget for the batch (default 4000). */
   maxChars?: number;
 }

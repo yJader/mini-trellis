@@ -55,7 +55,7 @@ export interface DiscoveredDoc {
   /** Path relative to the project root, posix separators. */
   relPath: string;
   /** Where the discovery came from. */
-  origin: "trellis" | "root" | "docs" | "link";
+  origin: "trellis" | "root" | "docs" | "link" | "configured";
   /** True when the file lives under a `research/archive` directory. */
   archived: boolean;
   /** Byte size, capped at what was actually read. */
@@ -89,20 +89,7 @@ export function resolveProjectRoot(start: string): {
   } catch {
     return { root: abs, git: false };
   }
-  let gitRoot: string | undefined;
-  try {
-    const out = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: realStart,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
-    }).trim();
-    const real = fs.realpathSync(out);
-    if (realStart === real || realStart.startsWith(real + path.sep))
-      gitRoot = real;
-  } catch {
-    // Non-Git projects still share the nearest initialized memory directory.
-  }
+  const gitRoot = findGitRoot(realStart);
   let current = realStart;
   for (;;) {
     try {
@@ -127,6 +114,22 @@ export function resolveProjectRoot(start: string): {
     if (parent === current) return { root: realStart, git: false };
     current = parent;
   }
+}
+
+function findGitRoot(directory: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: directory,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+    const real = fs.realpathSync(out);
+    if (containsPath(real, directory)) return real;
+  } catch {
+    // Non-Git projects still share the nearest initialized memory directory.
+  }
+  return undefined;
 }
 
 interface IgnoreChecker {
@@ -182,6 +185,23 @@ function relPosix(root: string, abs: string): string {
   return path.relative(root, abs).split(path.sep).join("/");
 }
 
+function containsPath(root: string, abs: string): boolean {
+  const relative = relPosix(root, abs);
+  return relative !== ".." && !relative.startsWith("../") && !path.isAbsolute(relative);
+}
+
+function allowedRelativePath(relative: string): boolean {
+  const parts = relative.split("/");
+  const knowledge =
+    parts[0] === ".trellis" &&
+    ["spec", "research", "workspace"].includes(parts[1] ?? "");
+  return !parts.some(
+    (part, i) =>
+      EXCLUDED_DIRS.has(part) ||
+      (part.startsWith(".") && !(knowledge && i === 0)),
+  );
+}
+
 /** One policy for walking, linked documents and later ref expansion. */
 export function allowedDocPath(root: string, abs: string): string | undefined {
   let real: string;
@@ -190,20 +210,7 @@ export function allowedDocPath(root: string, abs: string): string | undefined {
   } catch {
     return undefined;
   }
-  const rel = relPosix(root, real);
-  if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel))
-    return undefined;
-  const parts = rel.split("/");
-  const knowledge =
-    parts[0] === ".trellis" &&
-    ["spec", "research", "workspace"].includes(parts[1] ?? "");
-  if (
-    parts.some(
-      (part, i) =>
-        EXCLUDED_DIRS.has(part) ||
-        (part.startsWith(".") && !(knowledge && i === 0)),
-    )
-  )
+  if (!containsPath(root, real) || !allowedRelativePath(relPosix(root, real)))
     return undefined;
   if (
     !MARKDOWN_EXT.has(path.extname(real).toLowerCase()) ||
@@ -267,6 +274,7 @@ export function readDocText(
 interface ScanState {
   root: string;
   ignored: IgnoreChecker;
+  configured: DocumentDirectory[];
   docs: DiscoveredDoc[];
   seen: Set<string>;
   warnings: MemWarning[];
@@ -275,6 +283,80 @@ interface ScanState {
   entries: number;
   deadline: number;
   directories: Set<string>;
+}
+
+interface DocumentDirectory {
+  path: string;
+  ignored: IgnoreChecker;
+  visited: Set<string>;
+}
+
+const DIRECTORY_CONFIG = ".mini-trellis-docs.json";
+
+function configuredPaths(root: string, warnings: MemWarning[]): string[] {
+  const config = path.join(root, DIRECTORY_CONFIG);
+  try {
+    const stat = fs.lstatSync(config, { throwIfNoEntry: false });
+    if (!stat) return [];
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+      throw new Error("expected a regular JSON file");
+    }
+    const value: unknown = JSON.parse(fs.readFileSync(config, "utf8"));
+    if (!Array.isArray(value) || value.some(dir => typeof dir !== "string" || !dir.trim())) {
+      throw new Error("expected an array of nonempty directory paths");
+    }
+    return value;
+  } catch (error) {
+    warnings.push({
+      code: "doc-directories-config",
+      message: `${DIRECTORY_CONFIG}: ${(error as Error).message}`,
+    });
+    return [];
+  }
+}
+
+function configuredDirectories(
+  root: string,
+  extraPaths: readonly string[],
+  warnings: MemWarning[],
+): DocumentDirectory[] {
+  const directories = new Map<string, DocumentDirectory>();
+  for (const value of [...configuredPaths(root, warnings), ...extraPaths]) {
+    const abs = path.resolve(root, value);
+    let real: string | undefined;
+    try {
+      const candidate = fs.realpathSync(abs);
+      if (
+        candidate !== root &&
+        containsPath(root, candidate) &&
+        allowedRelativePath(relPosix(root, abs)) &&
+        allowedRelativePath(relPosix(root, candidate)) &&
+        fs.statSync(candidate).isDirectory()
+      ) {
+        real = candidate;
+      }
+    } catch {
+      // Report unusable paths below.
+    }
+    if (!real || !containsPath(root, abs)) {
+      warnings.push({
+        code: "doc-directory-unavailable",
+        message: `Document directory must be an accessible subdirectory of the project: ${value}`,
+      });
+      continue;
+    }
+    if (directories.has(real)) continue;
+    const gitRoot = findGitRoot(real);
+    const checker = gitIgnoreChecker(gitRoot ?? root, gitRoot !== undefined, warnings);
+    const gitPath = (rel: string): string =>
+      relPosix(gitRoot ?? root, path.join(root, rel)) || ".";
+    const ignored = Object.assign(
+      (rel: string) => checker(gitPath(rel)),
+      { prime: (rels: string[]) => checker.prime(rels.map(gitPath)) },
+    );
+    directories.set(real, { path: real, ignored, visited: new Set() });
+  }
+  return [...directories.values()];
 }
 
 function consider(
@@ -290,7 +372,8 @@ function consider(
   if (!real) return;
   const relative = relPosix(state.root, real);
   const knowledge = /^\.trellis\/(spec|research|workspace)\//.test(relative);
-  if (!knowledge && state.ignored(relative)) return;
+  const directory = state.configured.find(scope => containsPath(scope.path, real));
+  if (!knowledge && (directory?.ignored ?? state.ignored)(relative)) return;
   if (state.seen.has(real)) return;
 
   const name = path.basename(real);
@@ -335,6 +418,7 @@ function hasSkippedMarkdown(
   state: ScanState,
   dir: string,
   bypassIgnore: boolean,
+  scope?: DocumentDirectory,
   probed = new Set<string>(),
 ): boolean {
   let entries: fs.Dirent[];
@@ -347,7 +431,8 @@ function hasSkippedMarkdown(
       path.isAbsolute(relative)
     )
       return false;
-    if (state.directories.has(real) || probed.has(real)) return false;
+    if (stopsAtRepository(scope, real)) return false;
+    if ((scope?.visited ?? state.directories).has(real) || probed.has(real)) return false;
     // Probing a deep alias does not scan the documents at its shallow path.
     probed.add(real);
     entries = fs.readdirSync(dir, { withFileTypes: true }).filter(isScanEntry);
@@ -355,6 +440,7 @@ function hasSkippedMarkdown(
     return true;
   }
   for (const entry of entries) {
+    if (scope && entry.isSymbolicLink()) continue;
     if (++state.entries > MAX_ENTRIES || Date.now() > state.deadline) {
       state.truncated = true;
       return true;
@@ -380,18 +466,22 @@ function hasSkippedMarkdown(
         if (EXCLUDED_DIRS.has(entry.name)) continue;
         if (entry.name.startsWith(".") && entry.name !== ".trellis") continue;
         const rel = relPosix(state.root, abs);
-        if (!bypassIgnore && state.ignored(rel)) continue;
-        if (hasSkippedMarkdown(state, abs, bypassIgnore, probed)) return true;
+        if (!bypassIgnore && (scope?.ignored ?? state.ignored)(rel)) continue;
+        if (hasSkippedMarkdown(state, abs, bypassIgnore, scope, probed)) return true;
         continue;
       }
     }
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
     if (!MARKDOWN_EXT.has(path.extname(entry.name).toLowerCase())) continue;
     const rel = relPosix(state.root, abs);
-    if (!bypassIgnore && state.ignored(rel)) continue;
+    if (!bypassIgnore && (scope?.ignored ?? state.ignored)(rel)) continue;
     return true;
   }
   return false;
+}
+
+function stopsAtRepository(scope: DocumentDirectory | undefined, directory: string): boolean {
+  return !!scope && directory !== scope.path && fs.existsSync(path.join(directory, ".git"));
 }
 
 /** Walk a directory, honoring exclusions. `trellis` bypasses gitignore. */
@@ -401,10 +491,11 @@ function walk(
   origin: DiscoveredDoc["origin"],
   depth: number,
   bypassIgnore: boolean,
+  scope?: DocumentDirectory,
 ): void {
   if (state.truncated) return;
   if (depth > MAX_SCAN_DEPTH) {
-    state.depthLimited ||= hasSkippedMarkdown(state, dir, bypassIgnore);
+    state.depthLimited ||= hasSkippedMarkdown(state, dir, bypassIgnore, scope);
     return;
   }
   let entries: fs.Dirent[];
@@ -417,8 +508,9 @@ function walk(
       path.isAbsolute(relative)
     )
       return;
-    if (state.directories.has(real)) return;
-    state.directories.add(real);
+    const visited = scope?.visited ?? state.directories;
+    if (visited.has(real) || stopsAtRepository(scope, real)) return;
+    visited.add(real);
     entries = fs.readdirSync(dir, { withFileTypes: true }).filter(isScanEntry);
   } catch {
     state.warnings.push({
@@ -427,12 +519,15 @@ function walk(
     });
     return;
   }
+  const ignored = scope?.ignored ?? state.ignored;
   if (!bypassIgnore) {
-    state.ignored.prime(entries.slice(0, Math.max(0, MAX_ENTRIES - state.entries))
+    ignored.prime(entries.slice(0, Math.max(0, MAX_ENTRIES - state.entries))
+      .filter(entry => !scope || !entry.isSymbolicLink())
       .map(entry => relPosix(state.root, path.join(dir, entry.name))));
   }
   for (const entry of entries) {
     if (state.truncated) return;
+    if (scope && entry.isSymbolicLink()) continue;
     if (++state.entries > MAX_ENTRIES || Date.now() > state.deadline) {
       state.truncated = true;
       return;
@@ -460,15 +555,15 @@ function walk(
         if (EXCLUDED_DIRS.has(entry.name)) continue;
         if (entry.name.startsWith(".") && entry.name !== ".trellis") continue;
         const rel = relPosix(state.root, abs);
-        if (!bypassIgnore && state.ignored(rel)) continue;
-        walk(state, abs, origin, depth + 1, bypassIgnore);
+        if (!bypassIgnore && ignored(rel)) continue;
+        walk(state, abs, origin, depth + 1, bypassIgnore, scope);
         continue;
       }
     }
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
     if (!MARKDOWN_EXT.has(path.extname(entry.name).toLowerCase())) continue;
     const rel = relPosix(state.root, abs);
-    if (!bypassIgnore && state.ignored(rel)) continue;
+    if (!bypassIgnore && ignored(rel)) continue;
     consider(state, abs, origin);
   }
 }
@@ -512,12 +607,14 @@ function expandLinks(state: ScanState): void {
 }
 
 /** Discover the documents recall can search, starting from `start`. */
-export function discoverDocs(start: string): DocDiscovery {
+export function discoverDocs(start: string, docDirs: readonly string[] = []): DocDiscovery {
   const { root, git } = resolveProjectRoot(start);
   const warnings: MemWarning[] = [];
   const state: ScanState = {
     root,
     ignored: gitIgnoreChecker(root, git, warnings),
+    configured: configuredDirectories(root, docDirs, warnings)
+      .sort((a, b) => b.path.length - a.path.length),
     docs: [],
     seen: new Set(),
     warnings,
@@ -553,6 +650,10 @@ export function discoverDocs(start: string): DocDiscovery {
   }
 
   expandLinks(state);
+  for (const directory of state.configured) {
+    if (directory.ignored(relPosix(root, directory.path))) continue;
+    walk(state, directory.path, "configured", 1, false, directory);
+  }
 
   if (state.truncated || state.depthLimited) {
     state.warnings.push({

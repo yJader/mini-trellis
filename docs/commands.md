@@ -38,6 +38,7 @@ For init, `-y` accepts defaults, `-s` skips existing files, and `-f` overwrites 
 | Option | Applies to | Meaning / default |
 | --- | --- | --- |
 | `--cwd <path>` | recall, read, list, search, context, extract | Choose the project; defaults to the working directory |
+| `--docs-dir <path>` | recall, read | Add a Markdown directory under the project root. Repeat to add more. |
 | `--source docs\|history\|all` | recall | Project documents (default), supported conversations, or both |
 | `--platform <name>` | recall and session commands | `claude`, `codex`, `opencode`, `pi`, `droid`, `antigravity`, or `all`; defaults to all |
 | `--global` | list, search, context, extract | Include all projects; recall rejects this option |
@@ -59,6 +60,24 @@ mini-trellis mem list --platform codex --json --limit 10
 mini-trellis mem context <full-session-id> --platform codex --grep "retry" --turns 3
 mini-trellis mem search "callback" --cwd /path/to/project
 ```
+
+### Documents in multiple checkouts
+
+From the workspace root, add the report and design directories for the current task.
+
+```bash
+mini-trellis mem recall "pipeline parallel" \
+  --docs-dir my_work/reports --docs-dir worktrees/candidate/docs/design
+mini-trellis mem read "<ref>" \
+  --docs-dir my_work/reports --docs-dir worktrees/candidate/docs/design
+```
+
+For directories you search in every session, save an array such as `["my_work/reports"]`
+in `.mini-trellis-docs.json` at the workspace root. Command options add to this list.
+Relative paths resolve from the project root. Additional directories are scanned
+recursively for Markdown using the owning checkout's Git ignore rules and the usual scan
+limits. List a nested checkout's document directory explicitly. References use paths
+relative to the workspace, and `mem read` checks them against the same document sources.
 
 <a id="skills"></a>
 ## Agent skills

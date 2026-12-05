@@ -45,12 +45,14 @@ export interface Argv {
   cmd: string;
   positional: string[];
   flags: Record<string, string | boolean>;
+  docDirs: string[];
 }
 
 export function parseArgv(argv: readonly string[]): Argv {
   const cmd = argv[0] ?? "list";
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const docDirs: string[] = [];
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue;
@@ -58,7 +60,8 @@ export function parseArgv(argv: readonly string[]): Argv {
       const key = a.slice(2);
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith("--")) {
-        flags[key] = next;
+        if (key === "docs-dir") docDirs.push(next);
+        else flags[key] = next;
         i++;
       } else {
         flags[key] = true;
@@ -67,7 +70,7 @@ export function parseArgv(argv: readonly string[]): Argv {
       positional.push(a);
     }
   }
-  return { cmd, positional, flags };
+  return { cmd, positional, flags, docDirs };
 }
 
 const VALID_PLATFORMS: readonly string[] = [...MEM_SOURCE_KINDS, "all"];
@@ -327,6 +330,7 @@ function cmdRecall(argv: Argv): void {
     query,
     source,
     cwd,
+    docDirs: argv.docDirs,
     limit,
     maxChars: Math.max(0, maxChars - 128),
     platform,
@@ -391,6 +395,7 @@ function cmdRead(argv: Argv): void {
   const result = readMemRefs({
     refs,
     cwd,
+    docDirs: argv.docDirs,
     maxChars: Math.max(0, maxChars - 128),
   });
   printMemoryResult(result, result.reads, maxChars, (value) => {
@@ -609,6 +614,7 @@ flags:
   --until YYYY-MM-DD                     inclusive upper bound
   --global                               include all projects (default: cwd-scoped)
   --cwd <path>                           override the project cwd
+  --docs-dir <path>                      recall/read: add a project document directory (repeatable)
   --limit N                              cap output (default 50)
   --grep KW                              extract / context: filter turns by keyword (multi-token AND)
   --turns N                              context: number of hit turns to return (default 3)
@@ -650,6 +656,15 @@ export function runMem(args: readonly string[]): void {
   ) {
     return cmdHelp();
   }
+  if (argv.flags["docs-dir"]) die("--docs-dir expects a directory path");
+  if (argv.docDirs.length && argv.cmd !== "recall" && argv.cmd !== "read")
+    die("--docs-dir applies to recall and read");
+  if (
+    argv.docDirs.length &&
+    argv.cmd === "recall" &&
+    argv.flags.source === "history"
+  )
+    die("--docs-dir requires a document source");
   switch (argv.cmd) {
     case "list":
       return cmdList(argv);
