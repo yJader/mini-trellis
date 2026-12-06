@@ -937,6 +937,26 @@ describe("runMem subcommand integration", () => {
     expect(joined).toMatch(/\d+ hit\(s\)/);
   });
 
+  it("recall/read: accepts multiple subprojects from the workspace root", () => {
+    const projects = ["experiments", "candidate"];
+    for (const project of projects) {
+      const dir = nodePath.join(projectCwd, project, "docs");
+      nodeFs.mkdirSync(dir, { recursive: true });
+      nodeFs.writeFileSync(nodePath.join(dir, "design.md"), `# ${project}\nWORKSPACE_PROJECT_TOKEN`);
+    }
+    const args = ["--cwd", projectCwd, "--project-dir", "experiments", "--project-dir", "candidate", "--json"];
+    runMem(["recall", "WORKSPACE_PROJECT_TOKEN", ...args]);
+    const result = JSON.parse(logs.join("\n")) as { hits: { path: string; ref: string }[] };
+    expect(result.hits.map(hit => hit.path).sort()).toEqual([
+      "candidate/docs/design.md", "experiments/docs/design.md",
+    ]);
+    logs.length = 0;
+    runMem(["read", ...result.hits.map(hit => hit.ref), ...args]);
+    const read = JSON.parse(logs.join("\n")) as { reads: { text: string }[] };
+    expect(read.reads).toHaveLength(2);
+    expect(read.reads.every(hit => hit.text.includes("WORKSPACE_PROJECT_TOKEN"))).toBe(true);
+  });
+
   it("keeps the catalog out of search and suggests a rewrite only when a zero-hit hint fits", () => {
     seedProjectDocs();
     nodeFs.mkdirSync(nodePath.join(projectCwd, ".trellis"), { recursive: true });

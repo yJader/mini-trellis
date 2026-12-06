@@ -305,6 +305,8 @@ export interface RecallMemOptions {
   cwd?: string;
   /** Additional document directories under the project root (relative or absolute). */
   docDirs?: readonly string[];
+  /** Subprojects whose default document sources should be searched. */
+  projectDirs?: readonly string[];
   /** Max hits to return (default 3). */
   limit?: number;
   /** Total compact-JSON evidence-record character budget across all hits (default 3000). */
@@ -341,6 +343,8 @@ export interface ReadMemRefsOptions {
   cwd?: string;
   /** Use the same additional document directories as recall. */
   docDirs?: readonly string[];
+  /** Use the same subproject directories as recall. */
+  projectDirs?: readonly string[];
   /** Total compact-JSON evidence-record budget for the batch (default 4000). */
   maxChars?: number;
 }

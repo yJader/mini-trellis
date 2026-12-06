@@ -54,6 +54,8 @@ export interface DiscoveredDoc {
   filePath: string;
   /** Path relative to the project root, posix separators. */
   relPath: string;
+  /** Project root for this document's path policy and lineage. */
+  projectRoot: string;
   /** Where the discovery came from. */
   origin: "trellis" | "root" | "docs" | "link" | "configured";
   /** True when the file lives under a `research/archive` directory. */
@@ -293,26 +295,55 @@ interface DocumentDirectory {
 
 const DIRECTORY_CONFIG = ".mini-trellis-docs.json";
 
-function configuredPaths(root: string, warnings: MemWarning[]): string[] {
+interface DocumentConfig {
+  docs: string[];
+  projects: string[];
+}
+
+function pathList(value: unknown): value is string[] {
+  return Array.isArray(value) &&
+    value.every(dir => typeof dir === "string" && dir.trim().length > 0);
+}
+
+function configuredPaths(root: string, warnings: MemWarning[]): DocumentConfig {
   const config = path.join(root, DIRECTORY_CONFIG);
   try {
     const stat = fs.lstatSync(config, { throwIfNoEntry: false });
-    if (!stat) return [];
+    if (!stat) return { docs: [], projects: [] };
     if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
       throw new Error("expected a regular JSON file");
     }
     const value: unknown = JSON.parse(fs.readFileSync(config, "utf8"));
-    if (!Array.isArray(value) || value.some(dir => typeof dir !== "string" || !dir.trim())) {
-      throw new Error("expected an array of nonempty directory paths");
+    if (pathList(value)) return { docs: value, projects: [] };
+    if (value && typeof value === "object" && !Array.isArray(value) &&
+      ("docs" in value || "projects" in value)) {
+      const docs = "docs" in value ? value.docs : [];
+      const projects = "projects" in value ? value.projects : [];
+      if (pathList(docs) && pathList(projects)) return { docs, projects };
     }
-    return value;
+    throw new Error("expected an array of directory paths or an object with docs and projects arrays");
   } catch (error) {
     warnings.push({
       code: "doc-directories-config",
       message: `${DIRECTORY_CONFIG}: ${(error as Error).message}`,
     });
-    return [];
+    return { docs: [], projects: [] };
   }
+}
+
+function resolveSubdirectory(root: string, value: string): string | undefined {
+  const abs = path.resolve(root, value);
+  if (!containsPath(root, abs) || !allowedRelativePath(relPosix(root, abs)))
+    return undefined;
+  try {
+    const real = fs.realpathSync(abs);
+    if (real !== root && containsPath(root, real) &&
+      allowedRelativePath(relPosix(root, real)) && fs.statSync(real).isDirectory())
+      return real;
+  } catch {
+    // The caller reports unavailable directories.
+  }
+  return undefined;
 }
 
 function configuredDirectories(
@@ -321,24 +352,9 @@ function configuredDirectories(
   warnings: MemWarning[],
 ): DocumentDirectory[] {
   const directories = new Map<string, DocumentDirectory>();
-  for (const value of [...configuredPaths(root, warnings), ...extraPaths]) {
-    const abs = path.resolve(root, value);
-    let real: string | undefined;
-    try {
-      const candidate = fs.realpathSync(abs);
-      if (
-        candidate !== root &&
-        containsPath(root, candidate) &&
-        allowedRelativePath(relPosix(root, abs)) &&
-        allowedRelativePath(relPosix(root, candidate)) &&
-        fs.statSync(candidate).isDirectory()
-      ) {
-        real = candidate;
-      }
-    } catch {
-      // Report unusable paths below.
-    }
-    if (!real || !containsPath(root, abs)) {
+  for (const value of extraPaths) {
+    const real = resolveSubdirectory(root, value);
+    if (!real) {
       warnings.push({
         code: "doc-directory-unavailable",
         message: `Document directory must be an accessible subdirectory of the project: ${value}`,
@@ -401,6 +417,7 @@ function consider(
   state.docs.push({
     filePath: real,
     relPath: rel,
+    projectRoot: state.root,
     origin,
     archived:
       rel.startsWith(".trellis/research/archive/") ||
@@ -606,10 +623,13 @@ function expandLinks(state: ScanState): void {
   }
 }
 
-/** Discover the documents recall can search, starting from `start`. */
-export function discoverDocs(start: string, docDirs: readonly string[] = []): DocDiscovery {
-  const { root, git } = resolveProjectRoot(start);
-  const warnings: MemWarning[] = [];
+function discoverProjectDocs(
+  root: string,
+  git: boolean,
+  docDirs: readonly string[],
+  warnings: MemWarning[],
+  deadline: number,
+): DiscoveredDoc[] {
   const state: ScanState = {
     root,
     ignored: gitIgnoreChecker(root, git, warnings),
@@ -621,7 +641,7 @@ export function discoverDocs(start: string, docDirs: readonly string[] = []): Do
     truncated: false,
     depthLimited: false,
     entries: 0,
-    deadline: Date.now() + MAX_SCAN_MS,
+    deadline,
     directories: new Set(),
   };
 
@@ -662,5 +682,70 @@ export function discoverDocs(start: string, docDirs: readonly string[] = []): Do
     });
   }
 
-  return { root, git, docs: state.docs, warnings: state.warnings };
+  return state.docs;
+}
+
+/** Use each selected project's normal discovery rules, then rebase result paths. */
+export function discoverDocs(
+  start: string,
+  docDirs: readonly string[] = [],
+  projectDirs: readonly string[] = [],
+): DocDiscovery {
+  const { root, git } = resolveProjectRoot(start);
+  const warnings: MemWarning[] = [];
+  const config = configuredPaths(root, warnings);
+  const deadline = Date.now() + MAX_SCAN_MS;
+  const docs = new Map(
+    discoverProjectDocs(root, git, [...config.docs, ...docDirs], warnings, deadline)
+      .map(doc => [doc.filePath, doc]),
+  );
+  const visited = new Set<string>();
+  for (const value of [...config.projects, ...projectDirs]) {
+    if (docs.size >= MAX_FILES || Date.now() > deadline) {
+      warnings.push({
+        code: "doc-search-incomplete",
+        message: `document discovery reached a workspace scan limit under ${root}; results are partial`,
+      });
+      break;
+    }
+    const project = resolveSubdirectory(root, value);
+    if (!project) {
+      warnings.push({
+        code: "doc-project-unavailable",
+        message: `Document project must be an accessible subdirectory of the workspace: ${value}`,
+      });
+      continue;
+    }
+    if (visited.has(project)) continue;
+    visited.add(project);
+    const childGit = findGitRoot(project) !== undefined;
+    if (childGit) {
+      // A workspace link may have discovered a child file before its Git
+      // rules were available. Apply those rules to inherited candidates.
+      const inherited = [...docs.values()].filter(doc =>
+        containsPath(project, doc.filePath) &&
+        doc.projectRoot !== project && containsPath(doc.projectRoot, project),
+      );
+      const ignored = gitIgnoreChecker(project, true, warnings);
+      ignored.prime(inherited.map(doc => relPosix(project, doc.filePath)));
+      for (const doc of inherited) {
+        if (ignored(relPosix(project, doc.filePath))) docs.delete(doc.filePath);
+      }
+    }
+    const childConfig = configuredPaths(project, warnings);
+    const childDocs = discoverProjectDocs(
+      project, childGit, childConfig.docs, warnings, deadline,
+    );
+    for (const doc of childDocs) {
+      if (docs.size >= MAX_FILES && !docs.has(doc.filePath)) {
+        warnings.push({
+          code: "doc-search-incomplete",
+          message: `document discovery reached a workspace scan limit under ${root}; results are partial`,
+        });
+        return { root, git, docs: [...docs.values()], warnings };
+      }
+      docs.set(doc.filePath, { ...doc, relPath: relPosix(root, doc.filePath) });
+    }
+  }
+  return { root, git, docs: [...docs.values()], warnings };
 }

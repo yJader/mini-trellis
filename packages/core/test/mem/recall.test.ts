@@ -792,6 +792,43 @@ describe("recall relevance and safe dedupe", () => {
 });
 
 describe("discoverDocs", () => {
+  it("combines subprojects' default sources and keeps child-relative lineage readable", () => {
+    fs.rmSync(path.join(root, ".git"), { recursive: true });
+    write(".mini-trellis-docs.json", '{"projects":["experiments"]}');
+    write("AGENTS.md", "[Ignored document](experiments/docs/ignored.md)");
+    write("experiments/.gitignore", ".trellis/\ndocs/ignored.md\n");
+    write("experiments/README.md", "# Experiments\n[Plan](reports/plan.md)");
+    write("experiments/reports/plan.md", "# Report Plan\nPROJECT_TOKEN trial results");
+    write("experiments/reports/unlinked.md", "# Unlinked\nPROJECT_TOKEN");
+    write("experiments/docs/ignored.md", "# Ignored\nPROJECT_TOKEN");
+    write("candidate/docs/design.md", "# Design\nPROJECT_TOKEN implementation");
+    for (const name of ["experiments", "candidate"]) {
+      execFileSync("git", ["init", "-q"], { cwd: path.join(root, name) });
+    }
+    write(
+      "experiments/.trellis/research/old.md",
+      "---\nsuperseded_by: .trellis/research/current.md\n---\n# Old\nOLD_PROJECT_TOKEN",
+    );
+    write("experiments/.trellis/research/current.md", "# Current\nCURRENT_PROJECT_TOKEN");
+
+    const options = { cwd: root, projectDirs: ["candidate", "./experiments"] };
+    const recalled = recallMem({ ...options, query: "PROJECT_TOKEN", limit: 10, maxChars: 8000 });
+    expect(recalled.warnings).toEqual([]);
+    expect(recalled.hits.map(hit => hit.path).sort()).toEqual([
+      "candidate/docs/design.md",
+      "experiments/.trellis/research/current.md",
+      "experiments/.trellis/research/old.md",
+      "experiments/reports/plan.md",
+    ]);
+    const old = recalled.hits.find(hit => hit.path?.endsWith("/old.md"));
+    expect(old?.supersededBy).toBe("experiments/.trellis/research/current.md");
+    const refs = recalled.hits.map(hit => hit.ref);
+    expect(readMemRefs({ ...options, refs, maxChars: 8000 }).reads.map(hit => hit.path))
+      .toEqual(recalled.hits.map(hit => hit.path));
+    expect(readMemRefs({ cwd: root, refs: [old?.ref ?? ""] }).reads[0]?.supersededBy)
+      .toBe(old?.supersededBy);
+  });
+
   it("recalls and expands docs from an independent repo and a selected Git worktree", () => {
     fs.rmSync(path.join(root, ".git"), { recursive: true });
     write(".mini-trellis-docs.json", '["experiments/reports"]');

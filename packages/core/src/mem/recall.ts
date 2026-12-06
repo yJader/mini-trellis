@@ -3,7 +3,6 @@ import { sessionInProject } from "./filter.js";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import {
-  allowedDocPath,
   discoverDocs,
   readDocText,
   resolveProjectRoot,
@@ -282,7 +281,7 @@ function readScopedDoc(
   if (cached !== undefined) return cached;
   const doc = discovery.docs.find((item) => item.relPath === rel);
   if (!doc) return undefined;
-  const text = readDocText(discovery.root, doc.filePath, warnings);
+  const text = readDocText(doc.projectRoot, doc.filePath, warnings);
   if (text !== undefined) docTexts.set(rel, text);
   return text;
 }
@@ -297,11 +296,21 @@ function readScopedDoc(
 function followLineage(
   text: string,
   rel: string,
+  projectRoot: string,
   discovery: DocDiscovery,
   docTexts: Map<string, string>,
   warnings: MemWarning[],
 ): FollowedLineage {
-  const start = parseDocLineage(text, discovery.root, rel);
+  const parse = (content: string, workspacePath: string): ReturnType<typeof parseDocLineage> => {
+    const projectPath = path.relative(projectRoot, path.resolve(discovery.root, workspacePath));
+    const mark = parseDocLineage(content, projectRoot, projectPath);
+    if (mark.supersededBy) {
+      mark.supersededBy = path.relative(discovery.root, path.resolve(projectRoot, mark.supersededBy))
+        .split(path.sep).join("/");
+    }
+    return mark;
+  };
+  const start = parse(text, rel);
   if (start.fault || !start.supersededBy) {
     return {
       superseded: start.superseded,
@@ -326,7 +335,7 @@ function followLineage(
     if (successorText === undefined) {
       return { superseded: true, fault: "missing-target" };
     }
-    const next = parseDocLineage(successorText, discovery.root, nextRel);
+    const next = parse(successorText, nextRel);
     if (
       next.fault === "self" ||
       next.fault === "escapes-project" ||
@@ -459,7 +468,7 @@ export function recallMem(options: RecallMemOptions): RecallResult {
   const cwd = options.cwd ?? process.cwd();
   const discovery: DocDiscovery = source === "history"
     ? { ...resolveProjectRoot(cwd), docs: [], warnings: [] }
-    : discoverDocs(cwd, options.docDirs);
+    : discoverDocs(cwd, options.docDirs, options.projectDirs);
   warnings.push(...discovery.warnings);
   const candidates: Candidate[] = [];
   const add = (
@@ -543,12 +552,13 @@ export function recallMem(options: RecallMemOptions): RecallResult {
   };
   const docTexts = new Map<string, string>();
   for (const doc of discovery.docs) {
-    const text = readDocText(discovery.root, doc.filePath, warnings);
+    const text = readDocText(doc.projectRoot, doc.filePath, warnings);
     if (text === undefined) continue;
     docTexts.set(doc.relPath, text);
     const lineage = followLineage(
       text,
       doc.relPath,
+      doc.projectRoot,
       discovery,
       docTexts,
       warnings,
@@ -700,9 +710,7 @@ function readDoc(
   budget: number,
   warnings: MemWarning[],
 ): RecallRead | undefined {
-  const abs = path.resolve(discovery.root, evidence.path ?? "");
-  const real = allowedDocPath(discovery.root, abs);
-  const doc = real && discovery.docs.find((d) => d.filePath === real);
+  const doc = discovery.docs.find(d => d.relPath === evidence.path);
   if (!doc) {
     warnings.push({
       code: "ref-outside-project",
@@ -711,11 +719,12 @@ function readDoc(
     });
     return undefined;
   }
-  const text = readDocText(discovery.root, doc.filePath, warnings);
+  const text = readDocText(doc.projectRoot, doc.filePath, warnings);
   if (text === undefined) return undefined;
   const lineage = followLineage(
     text,
-    evidence.path ?? "",
+    doc.relPath,
+    doc.projectRoot,
     discovery,
     new Map(),
     warnings,
@@ -870,7 +879,7 @@ export function readMemRefs(options: ReadMemRefsOptions): RecallReadResult {
         return readSession(ref, evidence, historyRoot, cap, warnings);
       }
       if (!discovery) {
-        discovery = discoverDocs(cwd, options.docDirs);
+        discovery = discoverDocs(cwd, options.docDirs, options.projectDirs);
         warnings.push(...discovery.warnings);
       }
       return readDoc(ref, evidence, discovery, cap, warnings);

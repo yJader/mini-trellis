@@ -46,6 +46,7 @@ export interface Argv {
   positional: string[];
   flags: Record<string, string | boolean>;
   docDirs: string[];
+  projectDirs: string[];
 }
 
 export function parseArgv(argv: readonly string[]): Argv {
@@ -53,6 +54,7 @@ export function parseArgv(argv: readonly string[]): Argv {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
   const docDirs: string[] = [];
+  const projectDirs: string[] = [];
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue;
@@ -61,6 +63,7 @@ export function parseArgv(argv: readonly string[]): Argv {
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith("--")) {
         if (key === "docs-dir") docDirs.push(next);
+        else if (key === "project-dir") projectDirs.push(next);
         else flags[key] = next;
         i++;
       } else {
@@ -70,7 +73,7 @@ export function parseArgv(argv: readonly string[]): Argv {
       positional.push(a);
     }
   }
-  return { cmd, positional, flags, docDirs };
+  return { cmd, positional, flags, docDirs, projectDirs };
 }
 
 const VALID_PLATFORMS: readonly string[] = [...MEM_SOURCE_KINDS, "all"];
@@ -331,6 +334,7 @@ function cmdRecall(argv: Argv): void {
     source,
     cwd,
     docDirs: argv.docDirs,
+    projectDirs: argv.projectDirs,
     limit,
     maxChars: Math.max(0, maxChars - 128),
     platform,
@@ -396,6 +400,7 @@ function cmdRead(argv: Argv): void {
     refs,
     cwd,
     docDirs: argv.docDirs,
+    projectDirs: argv.projectDirs,
     maxChars: Math.max(0, maxChars - 128),
   });
   printMemoryResult(result, result.reads, maxChars, (value) => {
@@ -615,6 +620,7 @@ flags:
   --global                               include all projects (default: cwd-scoped)
   --cwd <path>                           override the project cwd
   --docs-dir <path>                      recall/read: add a project document directory (repeatable)
+  --project-dir <path>                   recall/read: add a subproject's document sources (repeatable)
   --limit N                              cap output (default 50)
   --grep KW                              extract / context: filter turns by keyword (multi-token AND)
   --turns N                              context: number of hit turns to return (default 3)
@@ -657,14 +663,19 @@ export function runMem(args: readonly string[]): void {
     return cmdHelp();
   }
   if (argv.flags["docs-dir"]) die("--docs-dir expects a directory path");
-  if (argv.docDirs.length && argv.cmd !== "recall" && argv.cmd !== "read")
-    die("--docs-dir applies to recall and read");
+  if (argv.flags["project-dir"]) die("--project-dir expects a directory path");
+  const directoryFlag = argv.projectDirs.length
+    ? "--project-dir"
+    : "--docs-dir";
+  const hasDocumentDirectories = argv.docDirs.length || argv.projectDirs.length;
+  if (hasDocumentDirectories && argv.cmd !== "recall" && argv.cmd !== "read")
+    die(`${directoryFlag} applies to recall and read`);
   if (
-    argv.docDirs.length &&
+    hasDocumentDirectories &&
     argv.cmd === "recall" &&
     argv.flags.source === "history"
   )
-    die("--docs-dir requires a document source");
+    die(`${directoryFlag} requires a document source`);
   switch (argv.cmd) {
     case "list":
       return cmdList(argv);
